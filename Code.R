@@ -127,14 +127,14 @@ standardize_mcglm_K <- function(beta, V = NULL, K) {
   list(coef = beta_out, vcov = V_out)
 }
 
-fit_methods_binary_pkg <- function(Y, W, X, family, eta, 
+fit_methods_binary_pkg <- function(Y, W, X, family, eta, pi_z, p01, p10,
                                    include_simex = TRUE, simex_B = 25,
                                    simex_method = "improved", simex_seed = 1, validation = NULL) {
   validate_mismeasured()
   mc <- mismeasured::mc
   
   dat <- data.frame(Y = Y, W = factor(W, levels = 0:1), x1 = X[, 2])
-  methods <- c("naive", "bca", "bcm", "cs", "cs_akn")
+  methods <- c("naive", "bca", "bcm", "cs", "cs_akn", "sub")
   pnames <- c("gamma", "alpha0", "alpha1")
   
   coefs <- matrix(NA_real_, nrow = length(methods), ncol = length(pnames),
@@ -148,7 +148,7 @@ fit_methods_binary_pkg <- function(Y, W, X, family, eta,
     )
   } else{
     fit <- mismeasured::mcglm(Y, z_hat = W, x = X, family = as_family_object(family), 
-                       method = methods, vcov_corrected = TRUE, validation = validation)
+                              method = methods, vcov_corrected = TRUE, validation = validation)
   }
   if (!is.null(fit)) {
     for (m in methods) {
@@ -186,7 +186,7 @@ fit_methods_K_pkg <- function(Y, W, X, K, family, Pi, pi_vec,
   mc <- mismeasured::mc
   
   dat <- data.frame(Y = Y, W = factor(W, levels = 0:(K - 1)), x1 = X[, 2])
-  methods <- c("naive", "bca", "ns", "cs", "cs_akn")
+  methods <- c("naive", "bca", "ns", "cs", "cs_akn", "sub")
   pnames <- c(paste0("gamma", 1:(K - 1)), "alpha0", "alpha1")
   
   coefs <- matrix(NA_real_, nrow = length(methods), ncol = length(pnames),
@@ -403,7 +403,7 @@ run_comb_binary <- function(reps = 100, n = 100000, n_nonprob = 10000, n_prob = 
   set.seed(seed)
   
   # store estimates: array reps x methods x p
-  methods <- c("gold", "naive", "naive MI", "bca", "ns", "cs", "cs_akn")
+  methods <- c("gold", "naive", "naive MI", "bca", "ns", "cs", "cs_akn", "sub")
   if (include_simex) methods <- c(methods, "simex")
   mean_est <- matrix(NA_real_, nrow = reps, ncol = length(methods),
                      dimnames = list(NULL, methods))
@@ -411,7 +411,6 @@ run_comb_binary <- function(reps = 100, n = 100000, n_nonprob = 10000, n_prob = 
   
   population <- simulate_binary(n, family, alpha, gamma, pi_z, impact_x, p01, p10, impact_x_p01, impact_x_p10)
   truth <- mean(population$Y)
-  eta <- c(pi_z, impact_x, p01, impact_x_p01, p10, impact_x_p10)
   
   for (b in 1:reps) {
     prob_idx <- sample.int(n, n_prob)
@@ -435,7 +434,7 @@ run_comb_binary <- function(reps = 100, n = 100000, n_nonprob = 10000, n_prob = 
     fit <- fit_methods_binary_pkg(population$Y[nonprob_idx],
                                   population$W[nonprob_idx],
                                   population$X[nonprob_idx, , drop = FALSE],
-                                  family, eta,
+                                  family, pi_z = pi_z, p01= p01, p10 = p10,
                                   include_simex = include_simex, simex_B = simex_B,
                                   simex_method = simex_method, simex_seed = seed + b, validation = validation)
     
@@ -741,9 +740,8 @@ print_latex_summaries <- function(mc_obj, digits = 3, caption = NULL,
 
 # ============================================================
 # Simulations:
-
 mc1 <- run_comb_binary(reps = 1000, n = 1000000, n_nonprob = 10000, n_prob = 2000, impact_x = 0.2, include_simex = F,
-                       p01 = 0.15, p10 = 0.1, impact_x_p10 = 0.1, known_probs = F, val_frac = 0.1)
+                       p01 = 0.15, p10 = 0.1, known_probs = F, val_frac = 0.1)
 mc2 <- run_comb_binary(reps = 1000, n = 1000000, n_nonprob = 10000, n_prob = 2000, impact_x = 0.2, include_simex = F,
                        p01 = 0.2, p10 = 0.15, impact_x_p10 = 0.1, known_probs = FALSE, val_frac = 0.02)
 mc3 <- run_comb_binary(reps = 1000, n = 1000000, n_nonprob = 10000, n_prob = 2000, impact_x = 0.2, include_simex = F,
@@ -752,7 +750,6 @@ mc3 <- run_comb_binary(reps = 1000, n = 1000000, n_nonprob = 10000, n_prob = 200
 print_comb_method_summaries(mc1)
 print_comb_method_summaries(mc2)
 print_comb_method_summaries(mc3)
-
 # print_latex_summaries(mc1)
 # print_latex_summaries(mc2)
 # print_latex_summaries(mc3)
