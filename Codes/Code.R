@@ -647,7 +647,33 @@ latex_header_label <- function(x) {
   latex_escape(x)
 }
 
-format_latex_mass_cell <- function(x, digits = 3, colname = NULL) {
+latex_mass_method_label <- function(x, method_labels = NULL) {
+  default_labels <- c(
+    gold = "$\\hat{\\bar{Y}}_{\\mathrm{gold}}$",
+    naive = "$\\hat{\\bar{Y}}_{\\text{na\\\"ive}}$",
+    `naive MI` = "$\\hat{\\bar{Y}}_{\\text{MI,na\\\"ive}}$",
+    bca = "$\\hat{\\bar{Y}}_{\\mathrm{MI,bca}}$",
+    ns = "$\\hat{\\bar{Y}}_{\\mathrm{MI,bcm}}$",
+    bcm = "$\\hat{\\bar{Y}}_{\\mathrm{MI,bcm}}$",
+    cs_akn = "$\\hat{\\bar{Y}}_{\\mathrm{MI,akn}}$",
+    cs = "$\\hat{\\bar{Y}}_{\\mathrm{MI,cs}}$ (proposed)",
+    sub = "$\\hat{\\bar{Y}}_{\\mathrm{MI,sub}}$",
+    simex = "$\\hat{\\bar{Y}}_{\\mathrm{MI,simex}}$"
+  )
+  if (!is.null(method_labels)) {
+    default_labels[names(method_labels)] <- method_labels
+  }
+  
+  vapply(as.character(x), function(m) {
+    if (m %in% names(default_labels)) return(unname(default_labels[m]))
+    paste0("$\\hat{\\bar{Y}}_{\\mathrm{MI,", latex_escape(m), "}}$")
+  }, character(1), USE.NAMES = FALSE)
+}
+
+format_latex_mass_cell <- function(x, digits = 3, colname = NULL, method_labels = NULL) {
+  if (!is.null(colname) && colname == "method") {
+    return(latex_mass_method_label(x, method_labels = method_labels))
+  }
   if (!is.null(colname) && colname == "bias") {
     return(ifelse(is.na(x), "", paste0("$", format_latex_number(1000 * x, digits), "$")))
   }
@@ -657,11 +683,42 @@ format_latex_mass_cell <- function(x, digits = 3, colname = NULL) {
 }
 
 latex_mass_header_label <- function(x) {
+  if (x == "method") return("Estimator")
   if (x == "bias") return("Bias $\\times 10^3$")
   if (x == "sd") return("SD $\\times 10^2$")
-  if (x == "mean_se") return("mean\\_se $\\times 10^2$")
+  if (x == "mean_se") return("SE $\\times 10^2$")
   if (x == "mse") return("MSE $\\times 10^4$")
+  if (x == "coverage") return("Coverage")
+  if (x == "div") return("Divergence")
   latex_header_label(x)
+}
+
+infer_scenario_label <- function(scenario, expr_text = "") {
+  if (isFALSE(scenario) || (length(scenario) == 1L && is.na(scenario))) return(NULL)
+  if (is.null(scenario)) {
+    txt <- trimws(expr_text)
+    m <- regexec("^[A-Za-z._-]*([0-9]+)$", txt)
+    hit <- regmatches(txt, m)[[1]]
+    if (length(hit) >= 2L) return(paste("Scenario", hit[2]))
+    return("Scenario 1")
+  }
+  if (is.numeric(scenario)) return(paste("Scenario", scenario[1]))
+  s <- as.character(scenario)[1]
+  if (!nzchar(s)) return(NULL)
+  s
+}
+
+format_latex_rows <- function(formatted) {
+  if (nrow(formatted) == 0L) return(character())
+  padded <- lapply(formatted, function(col) {
+    col <- as.character(col)
+    col[is.na(col)] <- ""
+    w <- max(nchar(col), 0L)
+    paste0(col, strrep(" ", pmax(0L, w - nchar(col))))
+  })
+  vapply(seq_len(nrow(formatted)), function(i) {
+    paste0(paste(vapply(padded, `[[`, character(1), i), collapse = " & "), " \\\\")
+  }, character(1))
 }
 
 mass_summary_df <- function(mc_obj) {
@@ -721,17 +778,91 @@ latex_table_from_df <- function(tab, caption = NULL, label = NULL, digits = 3,
   paste(lines, collapse = "\n")
 }
 
-print_latex_summaries <- function(mc_obj, digits = 3, caption = NULL,
-                                              label = NULL, file = NULL,
-                                              table_env = TRUE) {
-  tex <- latex_table_from_df(mass_summary_df(mc_obj), caption = caption,
-                             label = label, digits = digits, table_env = table_env,
-                             cell_formatter = format_latex_mass_cell,
-                             header_formatter = latex_mass_header_label)
-  if (is.null(file)) {
-    cat(tex, "\n")
+print_latex_summaries <- function(mc_obj,
+                                  scenario = NULL,
+                                  digits = 3,
+                                  methods = NULL,
+                                  method_order = c("gold", "naive", "naive MI", "bca", "ns", "bcm", "cs_akn", "cs", "sub", "simex"),
+                                  method_labels = NULL,
+                                  caption = "Simulation results by scenario. Monte Carlo Bias, SE and MSE are rescaled as indicated in the column headers; coverage is the empirical coverage of nominal 95\\% confidence intervals.",
+                                  label = "tab:sim-results",
+                                  file = NULL,
+                                  table_env = FALSE) {
+  obj_expr <- paste(deparse(substitute(mc_obj)), collapse = "")
+  scenario_label <- infer_scenario_label(scenario, obj_expr)
+  
+  tab <- mass_summary_df(mc_obj)
+  truth_val <- if (!is.null(mc_obj$true_mean)) {
+    mc_obj$true_mean
+  } else if ("truth" %in% names(tab)) {
+    tab$truth[1]
   } else {
-    writeLines(tex, con = file)
+    NULL
+  }
+  
+  if (!is.null(methods)) {
+    keep <- methods[methods %in% tab$method]
+    tab <- tab[match(keep, tab$method), , drop = FALSE]
+  } else if (!is.null(method_order)) {
+    ordered <- c(method_order[method_order %in% tab$method],
+                 setdiff(tab$method, method_order))
+    tab <- tab[match(ordered, tab$method), , drop = FALSE]
+  }
+  
+  cols <- if ("mean_se" %in% names(tab)) {
+    c("method", "bias", "mean_se", "mse", "coverage", "div")
+  } else {
+    c("method", "bias", "sd", "mse")
+  }
+  cols <- cols[cols %in% names(tab)]
+  tab <- tab[, cols, drop = FALSE]
+  
+  formatted <- as.data.frame(setNames(lapply(names(tab), function(nm) {
+    format_latex_mass_cell(tab[[nm]], digits = digits, colname = nm,
+                           method_labels = method_labels)
+  }), names(tab)), stringsAsFactors = FALSE)
+  
+  ncol_tab <- ncol(formatted)
+  scenario_lines <- character()
+  if (!is.null(scenario_label)) {
+    header_text <- paste0("\\textbf{", scenario_label, "}")
+    if (!is.null(truth_val) && length(truth_val) > 0L && is.finite(truth_val[1])) {
+      header_text <- paste0(header_text, " \\quad (true value $\\bar{Y} = ",
+                            format_latex_number(truth_val[1], digits), "$)")
+    }
+    scenario_lines <- c(
+      paste0("\\multicolumn{", ncol_tab, "}{c}{", header_text, "} \\\\"),
+      paste0("\\cmidrule(r){1-", ncol_tab, "}")
+    )
+  }
+  scenario_lines <- c(scenario_lines, format_latex_rows(formatted))
+  
+  if (table_env) {
+    align <- paste0("l", paste(rep("r", ncol_tab - 1L), collapse = ""))
+    headers <- vapply(names(tab), latex_mass_header_label, character(1))
+    lines <- c("\\begin{table}[ht!]", "\\centering", "\\small")
+    if (!is.null(caption)) lines <- c(lines, paste0("\\caption{", caption, "}"))
+    if (!is.null(label)) lines <- c(lines, paste0("\\label{", label, "}"))
+    lines <- c(
+      lines,
+      paste0("\\begin{tabular}{", align, "}"),
+      "\\toprule",
+      paste0(paste(headers, collapse = " & "), " \\\\"),
+      "\\midrule",
+      scenario_lines,
+      "\\bottomrule",
+      "\\end{tabular}",
+      "\\end{table}"
+    )
+  } else {
+    lines <- scenario_lines
+  }
+  
+  tex <- paste(lines, collapse = "\n")
+  if (is.null(file)) {
+    cat(tex, "\n", sep = "")
+  } else {
+    writeLines(lines, con = file)
   }
   invisible(tex)
 }
@@ -740,16 +871,16 @@ print_latex_summaries <- function(mc_obj, digits = 3, caption = NULL,
 
 # ============================================================
 # Simulations:
-mc1 <- run_comb_binary(reps = 1000, n = 1000000, n_nonprob = 10000, n_prob = 2000, impact_x = 0.2, include_simex = F,
-                       p01 = 0.15, p10 = 0.1, known_probs = F, val_frac = 0.1)
-mc2 <- run_comb_binary(reps = 1000, n = 1000000, n_nonprob = 10000, n_prob = 2000, impact_x = 0.2, include_simex = F,
-                       p01 = 0.2, p10 = 0.15, impact_x_p10 = 0.1, known_probs = FALSE, val_frac = 0.02)
-mc3 <- run_comb_binary(reps = 1000, n = 1000000, n_nonprob = 10000, n_prob = 2000, impact_x = 0.2, include_simex = F,
-                       gamma = 1.3, alpha = c(-1, 1.5),
-                       p01 = 0.4, p10 = 0.3, impact_x_p10 = 0.3, known_probs = F, val_frac = 0.1)
-print_comb_method_summaries(mc1)
-print_comb_method_summaries(mc2)
-print_comb_method_summaries(mc3)
+# mc1 <- run_comb_binary(reps = 1000, n = 1000000, n_nonprob = 10000, n_prob = 2000, impact_x = 0.2, include_simex = F,
+#                        p01 = 0.15, p10 = 0.1, known_probs = F, val_frac = 0.1)
+# mc2 <- run_comb_binary(reps = 1000, n = 1000000, n_nonprob = 10000, n_prob = 2000, impact_x = 0.2, include_simex = F,
+#                        p01 = 0.2, p10 = 0.15, impact_x_p10 = 0.1, known_probs = FALSE, val_frac = 0.02)
+# mc3 <- run_comb_binary(reps = 1000, n = 1000000, n_nonprob = 10000, n_prob = 2000, impact_x = 0.2, include_simex = F,
+#                        gamma = 1.3, alpha = c(-1, 1.5),
+#                        p01 = 0.4, p10 = 0.3, impact_x_p10 = 0.3, known_probs = F, val_frac = 0.1)
+# print_comb_method_summaries(mc1)
+# print_comb_method_summaries(mc2)
+# print_comb_method_summaries(mc3)
 # print_latex_summaries(mc1)
 # print_latex_summaries(mc2)
 # print_latex_summaries(mc3)
