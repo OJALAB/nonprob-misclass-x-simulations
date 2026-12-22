@@ -90,7 +90,17 @@ standardize_mcglm_K <- function(beta, V = NULL, K) {
   list(coef = beta_out, vcov = V_out)
 }
 
-fit_ratio_glm_K <- function(Y, W, X, K, family, Pi = NULL, pi_vec = NULL, validation = NULL) {
+estimate_K_misclass <- function(Z, W, K) {
+  nv <- length(Z)
+  B <- matrix(tabulate(W + 1L + K * Z, nbins = K * K) / nv, nrow = K, ncol = K)
+  pi_z <- colSums(B)
+  if (any(pi_z == 0)) {
+    return(list(Pi = matrix(NA_real_, K, K), pi_z = rep(NA_real_, K)))
+  }
+  list(Pi = sweep(B, 2L, pi_z, "/"), pi_z = pi_z)
+}
+
+fit_ratio_glm_K <- function(Y, W, X, K, family, Pi, pi_vec, validation = NULL) {
   validate_mismeasured()
   methods <- c("naive", "cs")
   pnames <- c(paste0("gamma", seq_len(K - 1L)), "alpha0", "alpha1")
@@ -99,27 +109,15 @@ fit_ratio_glm_K <- function(Y, W, X, K, family, Pi = NULL, pi_vec = NULL, valida
                   dimnames = list(methods, pnames))
   vcovs <- setNames(vector("list", length(methods)), methods)
   
-  if (is.null(validation)) {
-    fit <- tryCatch(
-      mismeasured::mcglm(Y, z_hat = W, x = X, family = as_family_object(family),
-                         method = methods, Pi = Pi, pi_z = pi_vec, vcov_corrected = TRUE),
-      error = function(e) {
-        mc <- mismeasured::mc
-        dat <- data.frame(Y = Y, W = factor(W, levels = 0:(K - 1L)), x1 = X[, 2])
-        tryCatch(
-          mismeasured::mcglm(Y ~ mc(W, Pi) + x1, data = dat, family = as_family_object(family),
-                             method = methods, pi_z = pi_vec, vcov_corrected = TRUE),
-          error = function(e2) { warning(conditionMessage(e2)); NULL }
-        )
-      }
-    )
-  } else {
-    fit <- tryCatch(
-      mismeasured::mcglm(Y, z_hat = W, x = X, family = as_family_object(family),
-                         method = methods, vcov_corrected = TRUE, validation = validation),
-      error = function(e) { warning(conditionMessage(e)); NULL }
-    )
-  }
+  pi_z_arg <- if (K == 2L) pi_vec[2L] else pi_vec
+  fit <- tryCatch(
+    mismeasured::mcglm(
+      Y, z_hat = as.integer(W), x = X, family = as_family_object(family),
+      method = methods, Pi = Pi, pi_z = pi_z_arg, K = K,
+      vcov_corrected = TRUE, validation = validation
+    ),
+    error = function(e) { warning(conditionMessage(e)); NULL }
+  )
   
   if (!is.null(fit)) {
     for (m in methods) {
@@ -298,25 +296,23 @@ run_comb_ratio_K <- function(reps = 100, n_ent = 500000, n_nonprob = 10000, n_pr
     X_np <- vac$X[nonprob_idx, , drop = FALSE]
     
     validation <- NULL
-    if (!known_probs) {
+    if (known_probs) {
+      Pi_use <- Pi
+      pi_use <- pi_vec
+    } else {
       val_size <- min(n_nonprob, max(20L * K, floor(val_frac * n_nonprob)))
       if (validation_type == "internal") {
         idx_val <- sample.int(n_nonprob, size = val_size)
-        validation <- list(z = Z_np[idx_val], index = idx_val)
+        est <- estimate_K_misclass(Z_np[idx_val], W_np[idx_val], K)
+        validation <- list(z = as.integer(Z_np[idx_val]), index = idx_val)
       } else {
         ext_idx <- draw_nonprob_indices_by_x(vac$X[, 2], val_size, nonprob_x_ratio)
-        validation <- list(z = vac$Z[ext_idx], z_hat = vac$W[ext_idx])
+        est <- estimate_K_misclass(vac$Z[ext_idx], vac$W[ext_idx], K)
+        validation <- list(z = as.integer(vac$Z[ext_idx]), z_hat = as.integer(vac$W[ext_idx]))
       }
+      Pi_use <- est$Pi
+      pi_use <- est$pi_z
     }
-    
-    fit <- fit_ratio_glm_K(
-      Y_np, W_np, X_np, K, family,
-      Pi = if (known_probs) Pi else NULL,
-      pi_vec = if (known_probs) pi_vec else NULL,
-      validation = validation
-    )
-    V_p <- ent$V[prob_idx, , drop = FALSE]
-    X_p <- ent$X[prob_idx, , drop = FALSE]
     
     if (include_gold) {
       M_p <- ent$M[prob_idx]
@@ -326,10 +322,18 @@ run_comb_ratio_K <- function(reps = 100, n_ent = 500000, n_nonprob = 10000, n_pr
     mean_est[b, "naive"] <- mean(Y_np)
     mean_se[b, "naive"] <- sqrt(stats::var(Y_np) / length(Y_np))
     
-    for (m in c("naive MI", "cs")) {
-      fm <- if (m == "naive MI") "naive" else "cs"
-      mean_est[b, m] <- predict_ratio_K_mean(V_p, X_p, fit$coef[fm, ], K, family)
-      mean_se[b, m] <- sqrt(ratio_mass_variance_K(V_p, X_p, fit$coef[fm, ], fit$vcov[[fm]], K, family, n_ent))
+    if (all(is.finite(Pi_use)) && all(is.finite(pi_use))) {
+      fit <- fit_ratio_glm_K(
+        Y_np, W_np, X_np, K, family,
+        Pi = Pi_use, pi_vec = pi_use, validation = validation
+      )
+      V_p <- ent$V[prob_idx, , drop = FALSE]
+      X_p <- ent$X[prob_idx, , drop = FALSE]
+      for (m in c("naive MI", "cs")) {
+        fm <- if (m == "naive MI") "naive" else "cs"
+        mean_est[b, m] <- predict_ratio_K_mean(V_p, X_p, fit$coef[fm, ], K, family)
+        mean_se[b, m] <- sqrt(ratio_mass_variance_K(V_p, X_p, fit$coef[fm, ], fit$vcov[[fm]], K, family, n_ent))
+      }
     }
   }
   
@@ -446,7 +450,7 @@ mc_ratio <- run_comb_ratio_K(
   reps = 1000, n_ent = 500000, n_nonprob = 20000, n_prob = 5000,
   alpha = c(-0.5, 0.7), gamma_vec = c(-0.6, -0.5, 1.1, 1.5),
   pi_vec = c(0.10, 0.25, 0.25, 0.20, 0.20), Pi = Pi,
-  known_probs = TRUE)
+  known_probs = FALSE, val_frac = 0.1,validation_type = 'internal')
 
 print_ratio_summaries(mc_ratio)
 # print_latex_ratio_summaries(mc_ratio)
