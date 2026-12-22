@@ -100,9 +100,9 @@ estimate_K_misclass <- function(Z, W, K) {
   list(Pi = sweep(B, 2L, pi_z, "/"), pi_z = pi_z)
 }
 
-fit_ratio_glm_K <- function(Y, W, X, K, family, Pi, pi_vec, validation = NULL) {
+fit_ratio_glm_K <- function(Y, W, X, K, family, Pi, pi_vec, validation = NULL,
+                            methods = c("naive", "sub", "cs_akn", "cs")) {
   validate_mismeasured()
-  methods <- c("naive", "cs")
   pnames <- c(paste0("gamma", seq_len(K - 1L)), "alpha0", "alpha1")
   
   coefs <- matrix(NA_real_, nrow = length(methods), ncol = length(pnames),
@@ -110,21 +110,31 @@ fit_ratio_glm_K <- function(Y, W, X, K, family, Pi, pi_vec, validation = NULL) {
   vcovs <- setNames(vector("list", length(methods)), methods)
   
   pi_z_arg <- if (K == 2L) pi_vec[2L] else pi_vec
-  fit <- tryCatch(
+  fit_call <- function(ms) {
+    val_arg <- if (any(ms %in% c("cs", "cs_akn", "sub"))) validation else NULL
     mismeasured::mcglm(
       Y, z_hat = as.integer(W), x = X, family = as_family_object(family),
-      method = methods, Pi = Pi, pi_z = pi_z_arg, K = K,
-      vcov_corrected = TRUE, validation = validation
-    ),
-    error = function(e) { warning(conditionMessage(e)); NULL }
-  )
-  
-  if (!is.null(fit)) {
-    for (m in methods) {
+      method = ms, Pi = Pi, pi_z = pi_z_arg, K = K,
+      vcov_corrected = TRUE, validation = val_arg
+    )
+  }
+  store_fit <- function(fit, ms) {
+    for (m in ms) {
       beta_m <- if (is.list(fit$coefficients)) fit$coefficients[[m]] else fit$coefficients
       std <- standardize_mcglm_K(beta_m, safe_vcov(fit, method = m), K)
-      coefs[m, ] <- std$coef[pnames]
-      vcovs[[m]] <- std$vcov[pnames, pnames, drop = FALSE]
+      coefs[m, ] <<- std$coef[pnames]
+      vcovs[[m]] <<- std$vcov[pnames, pnames, drop = FALSE]
+    }
+  }
+  
+  fit <- tryCatch(fit_call(methods), error = function(e) NULL)
+  if (!is.null(fit)) {
+    store_fit(fit, methods)
+  } else {
+    # Isolate failures per method so an error in one estimator does not drop the others
+    for (m in methods) {
+      fit_m <- tryCatch(fit_call(m), error = function(e) { warning(m, ": ", conditionMessage(e)); NULL })
+      if (!is.null(fit_m)) store_fit(fit_m, m)
     }
   }
   
@@ -261,7 +271,8 @@ run_comb_ratio_K <- function(reps = 100, n_ent = 500000, n_nonprob = 10000, n_pr
                              vac_active_prob = 0.5, vac_alpha = c(1.3, 0.4),
                              nonprob_x_ratio = 0.7,
                              known_probs = FALSE, validation_type = c("internal", "external"),
-                             val_frac = 0.1, include_gold = FALSE, seed = 1L) {
+                             val_frac = 0.1, include_gold = FALSE,
+                             include_sub = TRUE, include_cs_akn = TRUE, seed = 1L) {
   validate_Pi(Pi)
   validation_type <- match.arg(validation_type)
   set.seed(seed)
@@ -269,7 +280,9 @@ run_comb_ratio_K <- function(reps = 100, n_ent = 500000, n_nonprob = 10000, n_pr
   K <- nrow(Pi)
   if (is.null(pi_vec)) pi_vec <- rep(1 / K, K)
   
-  methods <- c(if (include_gold) "gold", "naive", "naive MI", "cs")
+  mi_methods <- c("naive MI", if (include_sub) "sub", if (include_cs_akn) "cs_akn", "cs")
+  glm_methods <- ifelse(mi_methods == "naive MI", "naive", mi_methods)
+  methods <- c(if (include_gold) "gold", "naive", mi_methods)
   mean_est <- matrix(NA_real_, nrow = reps, ncol = length(methods), dimnames = list(NULL, methods))
   mean_se <- mean_est
   
@@ -325,12 +338,14 @@ run_comb_ratio_K <- function(reps = 100, n_ent = 500000, n_nonprob = 10000, n_pr
     if (all(is.finite(Pi_use)) && all(is.finite(pi_use))) {
       fit <- fit_ratio_glm_K(
         Y_np, W_np, X_np, K, family,
-        Pi = Pi_use, pi_vec = pi_use, validation = validation
+        Pi = Pi_use, pi_vec = pi_use, validation = validation,
+        methods = glm_methods
       )
       V_p <- ent$V[prob_idx, , drop = FALSE]
       X_p <- ent$X[prob_idx, , drop = FALSE]
-      for (m in c("naive MI", "cs")) {
-        fm <- if (m == "naive MI") "naive" else "cs"
+      for (i in seq_along(mi_methods)) {
+        m <- mi_methods[i]
+        fm <- glm_methods[i]
         mean_est[b, m] <- predict_ratio_K_mean(V_p, X_p, fit$coef[fm, ], K, family)
         mean_se[b, m] <- sqrt(ratio_mass_variance_K(V_p, X_p, fit$coef[fm, ], fit$vcov[[fm]], K, family, n_ent))
       }
@@ -349,7 +364,8 @@ run_comb_ratio_K <- function(reps = 100, n_ent = 500000, n_nonprob = 10000, n_pr
       vac_active_prob = vac_active_prob, vac_alpha = vac_alpha,
       nonprob_x_ratio = nonprob_x_ratio,
       known_probs = known_probs, validation_type = validation_type,
-      val_frac = val_frac, include_gold = include_gold, seed = seed
+      val_frac = val_frac, include_gold = include_gold,
+      include_sub = include_sub, include_cs_akn = include_cs_akn, seed = seed
     ),
     true_mean = truth, mean_est = mean_est, mean_se = mean_se, cover = cover, errors = errors
   )
@@ -396,6 +412,8 @@ print_latex_ratio_summaries <- function(mc_obj, scenario = NULL, digits = 3,
     gold       = "$\\hat{\\bar{Y}}_{\\mathrm{R,gold}}$",
     naive      = "$\\hat{\\bar{Y}}_{\\text{na\\\"ive}}$",
     `naive MI` = "$\\hat{\\bar{Y}}_{\\text{R,na\\\"ive}}$",
+    sub        = "$\\hat{\\bar{Y}}_{\\mathrm{R,sub}}$",
+    cs_akn     = "$\\hat{\\bar{Y}}_{\\mathrm{R,akn}}$",
     cs         = "$\\hat{\\bar{Y}}_{\\mathrm{R,cs}}$ (proposed)"
   )
   
@@ -439,19 +457,32 @@ print_latex_ratio_summaries <- function(mc_obj, scenario = NULL, digits = 3,
 }
 
 # ============================================================
-Pi <- matrix(c(
-  0.80, 0.04, 0.05, 0.02, 0.05,
-  0.06, 0.83, 0.12, 0.04, 0.05,
-  0.05, 0.10, 0.78, 0.04, 0.12,
-  0.06, 0.03, 0.02, 0.88, 0.05,
-  0.03, 0.00, 0.03, 0.02, 0.73), nrow = 5, byrow = TRUE)
+Pi <- P <- matrix(
+  c(
+    82.8, 3.5,  2.0,  1.1,  1.5,  0.0,  0.6,  0.0,  0.5,
+    11.2, 88.2, 13.9, 10.2, 4.3,  14.3, 1.4,  0.0,  0.0,
+    1.7,  4.8,  68.7, 6.0,  6.3,  0.0,  1.7,  1.9,  2.7,
+    1.7,  1.6,  2.6,  71.4, 1.0,  0.0,  0.2,  1.2,  5.0,
+    2.2,  1.6,  4.4,  3.0,  84.8, 0.0,  0.4,  0.4,  2.7,
+    0.0,  0.0,  0.0,  0.0,  0.0,  71.4, 0.0,  0.0,  2.3,
+    0.4,  0.3,  6.0,  0.0,  0.8,  0.0,  90.7, 18.2, 9.1,
+    0.0,  0.0,  1.2,  1.1,  0.0,  0.0,  2.7,  77.9, 0.9,
+    0.0,  0.0,  1.2,  7.2,  1.3,  14.3, 2.3,  0.4,  76.8
+  ),
+  nrow = 9,
+  ncol = 9,
+  byrow = TRUE
+) / 100
+
 
 mc_ratio <- run_comb_ratio_K(
   reps = 1000, n_ent = 500000, n_nonprob = 20000, n_prob = 5000,
-  alpha = c(-0.5, 0.7), gamma_vec = c(-0.6, -0.5, 1.1, 1.5),
-  pi_vec = c(0.10, 0.25, 0.25, 0.20, 0.20), Pi = Pi,
-  known_probs = FALSE, val_frac = 0.1,validation_type = 'internal')
+  alpha = c(-0.5, 0.7), gamma_vec = c(-0.6, -0.5, 1.1, 1.5, 0.4, -0.8, 1, -0.7),
+  pi_vec = c(0.08, 0.33, 0.12, 0.09, 0.10, 0.01, 0.12, 0.08, 0.07), Pi = Pi,
+  known_probs = FALSE, val_frac = 0.15, validation_type = 'internal',
+  include_gold = T, include_sub = T, include_cs_akn = T)
 
 print_ratio_summaries(mc_ratio)
+#save(mc_ratio, file = file.path("Results", "Results_ratio.RData"))
 # print_latex_ratio_summaries(mc_ratio)
 
