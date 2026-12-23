@@ -457,7 +457,45 @@ print_latex_ratio_summaries <- function(mc_obj, scenario = NULL, digits = 3,
 }
 
 # ============================================================
-Pi <- P <- matrix(
+Pi1 <- matrix(
+  c(
+    0.64, 0.10, 0.03, 0.10, 0.00,
+    0.08, 0.75, 0.04, 0.10, 0.07,
+    0.12, 0.10, 0.86, 0.15, 0.08,
+    0.10, 0.05, 0.04, 0.60, 0.13,
+    0.06, 0.00, 0.03, 0.05, 0.72
+  ),
+  nrow = 5, ncol = 5, byrow = T
+)
+
+mc_ratio1 <- run_comb_ratio_K(
+  reps = 1000, n_ent = 500000, n_nonprob = 20000, n_prob = 5000,
+  alpha = c(-1, 2.2), gamma_vec = c(0.4, -0.7, -0.8, 1.3),
+  pi_vec = c(0.25, 0.15, 0.15, 0.20, 0.25), Pi = Pi1,
+  known_probs = FALSE, val_frac = 0.15, validation_type = 'internal',
+  include_gold = T, include_sub = T, include_cs_akn = T)
+
+
+Pi2 <- matrix(
+  c(
+    0.84, 0.10, 0.03, 0.05, 0.03,
+    0.04, 0.75, 0.04, 0.10, 0.03,
+    0.06, 0.10, 0.86, 0.00, 0.04,
+    0.06, 0.05, 0.04, 0.80, 0.05,
+    0.00, 0.00, 0.03, 0.05, 0.85
+  ),
+  nrow = 5, ncol = 5, byrow = T
+)
+
+mc_ratio2 <- run_comb_ratio_K(
+  reps = 1000, n_ent = 500000, n_nonprob = 20000, n_prob = 5000,
+  alpha = c(-1, 2.2), gamma_vec = c(0.4, -0.7, -0.8, 1.3),
+  pi_vec = c(0.25, 0.10, 0.10, 0.20, 0.35), Pi = Pi2,
+  known_probs = FALSE, val_frac = 0.02, validation_type = 'internal',
+  include_gold = T, include_sub = T, include_cs_akn = T)
+
+
+Pi3 <- matrix(
   c(
     82.8, 3.5,  2.0,  1.1,  1.5,  0.0,  0.6,  0.0,  0.5,
     11.2, 88.2, 13.9, 10.2, 4.3,  14.3, 1.4,  0.0,  0.0,
@@ -469,20 +507,23 @@ Pi <- P <- matrix(
     0.0,  0.0,  1.2,  1.1,  0.0,  0.0,  2.7,  77.9, 0.9,
     0.0,  0.0,  1.2,  7.2,  1.3,  14.3, 2.3,  0.4,  76.8
   ),
-  nrow = 9,
-  ncol = 9,
-  byrow = TRUE
+  nrow = 9, ncol = 9, byrow = TRUE
 ) / 100
 
-
-mc_ratio <- run_comb_ratio_K(
+mc_ratio3 <- run_comb_ratio_K(
   reps = 1000, n_ent = 500000, n_nonprob = 20000, n_prob = 5000,
   alpha = c(-0.5, 0.7), gamma_vec = c(-0.6, -0.5, 1.1, 1.5, 0.4, -0.8, 1, -0.7),
-  pi_vec = c(0.08, 0.33, 0.12, 0.09, 0.10, 0.01, 0.12, 0.08, 0.07), Pi = Pi,
+  pi_vec = c(0.08, 0.33, 0.12, 0.09, 0.10, 0.01, 0.12, 0.08, 0.07), Pi = Pi3,
   known_probs = FALSE, val_frac = 0.15, validation_type = 'internal',
   include_gold = T, include_sub = T, include_cs_akn = T)
 
-print_ratio_summaries(mc_ratio)
-#save(mc_ratio, file = file.path("Results", "Results_ratio.RData"))
-# print_latex_ratio_summaries(mc_ratio)
+
+print_ratio_summaries(mc_ratio1)
+print_ratio_summaries(mc_ratio2)
+print_ratio_summaries(mc_ratio3)
+
+# print_latex_ratio_summaries(mc_ratio1, table_env = T)
+# print_latex_ratio_summaries(mc_ratio2)
+# print_latex_ratio_summaries(mc_ratio3)
+#save(mc_ratio, mc_ratio2, mc_ratio3, file = file.path("Results", "Results_ratio.RData"))
 
